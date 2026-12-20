@@ -22,6 +22,9 @@ public:
   // ラベル付きスロット一覧をshadowのreportedへ反映する(Alexa Discoveryの元データ)
   void publishSlots();
 
+  // MQTT 接続が今つながっているか
+  bool isConnected() { return mqttClient_.connected(); }
+
 private:
   WiFiClientSecure tlsClient_;
   PubSubClient mqttClient_{tlsClient_};

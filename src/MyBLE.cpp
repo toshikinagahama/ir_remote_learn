@@ -26,7 +26,8 @@ class MyCallbacks : public BLECharacteristicCallbacks
 {
   void onWrite(BLECharacteristic *pCharacteristic)
   {
-    std::string data = pCharacteristic->getValue();
+    String raw = pCharacteristic->getValue(); // core 3.x は String を返す
+    std::string data(raw.c_str(), raw.length());
     if (data.length() < 2) return;
 
     // カテゴリ (data[0]) と種別 (data[1]) を 16bit 合成コードに変換
@@ -99,18 +100,21 @@ void MyBLE::advertiseStop()
 
 void MyBLE::notify(const char *val)
 {
+  if (g_cloudModeActive || !pCharacteristic) return; // クラウドモード中は BLE スタックが無い
   pCharacteristic->setValue((uint8_t *)val, strlen(val));
   pCharacteristic->notify();
 }
 
 void MyBLE::notify(const std::string &val)
 {
+  if (g_cloudModeActive || !pCharacteristic) return; // クラウドモード中は BLE スタックが無い
   pCharacteristic->setValue((uint8_t *)val.data(), val.length());
   pCharacteristic->notify();
 }
 
 void MyBLE::notify(uint8_t *val, size_t len)
 {
+  if (g_cloudModeActive || !pCharacteristic) return; // クラウドモード中は BLE スタックが無い
   pCharacteristic->setValue(val, len);
   pCharacteristic->notify();
 }
