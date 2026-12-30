@@ -171,6 +171,7 @@ void AwsIotClient::processDelta(JsonObject state) {
 }
 
 void AwsIotClient::onMessage(char *topic, uint8_t *payload, unsigned int length) {
+  lastRxMs_ = millis();
   Serial.printf("AWS IoT: onMessage topic=%s length=%u\n", topic, length);
 
   // shadow/get/acceptedはdesired+reported+metadata全部を含むフルドキュメントで384Bを超えるため

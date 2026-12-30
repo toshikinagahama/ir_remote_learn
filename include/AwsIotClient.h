@@ -25,11 +25,17 @@ public:
   // MQTT 接続が今つながっているか
   bool isConnected() { return mqttClient_.connected(); }
 
+  // 最後にAWSからメッセージを受け取った時刻(millis)。0ならまだ一度も無い。
+  // 5秒おきのshadow/getに返事が来るので、これが古ければ見かけの接続状態に関わらず通信は死んでいる。
+  // 別タスク(CloudGuard)から読む
+  uint32_t lastRxMs() const { return lastRxMs_; }
+
 private:
   WiFiClientSecure tlsClient_;
   PubSubClient mqttClient_{tlsClient_};
   bool subscribed_ = false;
   bool timeSynced_ = false;
+  volatile uint32_t lastRxMs_ = 0;
 
   bool ensureTimeSynced();  // TLS証明書の有効期限検証にはNTP時刻同期が必須(RTC電池が無いため)
   void ensureConnected();

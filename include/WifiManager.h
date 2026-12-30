@@ -10,13 +10,15 @@
  */
 class WifiManager {
 public:
-  void begin();  // NVSから読み込み、保存済み認証情報があれば自動接続を試みる
+  // NVSから読み込み、保存済み認証情報があれば自動接続を試みる(autoConnect=falseなら読み込みだけ)
+  void begin(bool autoConnect = true);
 
   void setSsid(const String &ssid);
   void setPassword(const String &password);
   String getSsid() const { return ssid_; }
 
   void connect();  // 非同期でWiFi.begin()を呼ぶ(ブロックしない)
+  void reconnect();  // つなぎ直す(標準の自動再接続が止まったときの保険)
   bool isConnected() const;
 
   // "wifi_status,<connected 0/1>,<ssid>,<ip>"

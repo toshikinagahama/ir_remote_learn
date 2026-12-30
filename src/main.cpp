@@ -2,6 +2,7 @@
 #include <esp_bt.h>
 #include <Preferences.h>
 
+#include "CloudGuard.h"
 #include "common/MyGlobal.h"
 #include "states/StateManager.h"
 #include "states/StateAdvertise.h"
@@ -12,7 +13,7 @@
 const uint16_t kRecvPin = 27;      // VS1838B OUT
 const uint16_t kSendPin = 26;      // SGN119 (トランジスタ駆動)
 
-static StateManager stateManager;
+StateManager stateManager; // CloudGuard からも参照する
 
 /**
  * @brief BLEを止めてAWS IoT(TLS)接続用にメモリを空ける。
@@ -23,10 +24,6 @@ static StateManager stateManager;
  */
 static const uint8_t kBootButtonPin = 0;          // DevKitC の BOOT ボタン
 static const uint32_t BOOT_MODE_SELECT_MS = 3000; // 起動直後に BOOT を押せる時間
-// 保存済みクラウドモードで起動したのに、この時間内に一度も AWS IoT に繋がらなければ
-// BLE モードへ戻す(WiFi パスワード変更等で、BLE で設定し直せず詰むのを防ぐ)
-static const uint32_t CLOUD_BOOT_CONNECT_TIMEOUT_MS = 3UL * 60UL * 1000UL;
-static bool s_cloudBootPending = false; // 保存フラグで起動し、まだ一度も繋がっていない
 
 static bool loadCloudModeFlag()
 {
@@ -74,6 +71,12 @@ void enterCloudMode()
   Serial.println("BLE stopped. AWS IoT connection will proceed via awsIotTaskFunc.");
 }
 
+#ifdef GUARD_TEST
+#include <WiFi.h>
+static volatile bool g_testHang = false;
+RTC_NOINIT_ATTR uint32_t g_testNoApMagic; // 再起動をまたいで「ルーター停止中」を続ける
+#endif
+
 /**
  * @brief 【FreeRTOS Task】AWS IoT Core(Device Shadow)接続の維持 (Priority 1)
  * WiFi接続後、常時MQTT接続を維持しshadow deltaを受信し続ける
@@ -83,22 +86,10 @@ void awsIotTaskFunc(void *arg)
   while (1)
   {
     awsIotClient.loop();
-
-    if (s_cloudBootPending)
-    {
-      if (awsIotClient.isConnected())
-      {
-        s_cloudBootPending = false; // 一度繋がれば以後の切断では戻さない(一時障害は再接続を待つ)
-        Serial.println("Cloud boot: AWS IoT connected, keeping CLOUD mode");
-      }
-      else if (millis() > CLOUD_BOOT_CONNECT_TIMEOUT_MS)
-      {
-        Serial.println("Cloud boot: no AWS IoT connection since boot -> fallback to BLE mode");
-        saveCloudModeFlag(false);
-        delay(100);
-        ESP.restart();
-      }
-    }
+#ifdef GUARD_TEST
+    if (g_testHang)
+      while (1) vTaskDelay(1000); // 接続担当が固まった状態を作る
+#endif
     vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
@@ -143,6 +134,22 @@ void irLearnTaskFunc(void *arg)
   }
 }
 
+#ifdef GUARD_TEST
+// 故障を再現するための入力(テスト用ビルドだけ)。
+// d: Wi-Fi を切り、自動再接続も止める / h: 接続担当を固まらせる / x: 存在しない AP へつなぐ(ルーター停止の代わり)
+static void guardTestTask(void *)
+{
+  while (1)
+  {
+    int c = Serial.read();
+    if (c == 'd') { Serial.println("TEST: drop Wi-Fi"); WiFi.setAutoReconnect(false); WiFi.disconnect(); }
+    if (c == 'h') { Serial.println("TEST: hang AwsIotTask"); g_testHang = true; }
+    if (c == 'x') { Serial.println("TEST: router down"); g_testNoApMagic = 0xA5A50000; WiFi.disconnect(); }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+#endif
+
 void setup()
 {
   Serial.begin(115200);
@@ -150,6 +157,7 @@ void setup()
   Serial.println("Booting IR-Remote-ESP32");
 
   bool cloudBoot = loadCloudModeFlag();
+  bool temporaryBle = false;
   if (cloudBoot)
   {
     Serial.printf("Saved mode: CLOUD. Press BOOT within %lu ms to start in BLE mode\n",
@@ -158,6 +166,12 @@ void setup()
     {
       Serial.println("BOOT pressed -> BLE mode (saved flag cleared)");
       saveCloudModeFlag(false);
+      cloudBoot = false;
+    }
+    else if (CloudGuard::takeTemporaryBle())
+    {
+      Serial.println("Starting in BLE mode temporarily (saved mode stays CLOUD)");
+      temporaryBle = true;
       cloudBoot = false;
     }
   }
@@ -181,7 +195,6 @@ void setup()
     // BLE は一切起動せず、BLE 用メモリもすべて解放して AWS IoT(TLS) に回す
     esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
     g_cloudModeActive = true;
-    s_cloudBootPending = true;
     Serial.println("Starting in CLOUD mode (BLE disabled)");
   }
   else
@@ -189,7 +202,10 @@ void setup()
     ble->initialize();
   }
   irController.begin(kRecvPin, kSendPin);
-  wifiManager.begin();
+  CloudGuard::begin(temporaryBle); // この後の初期化で固まっても復帰できるよう、通信より先に始める
+  // 一時 BLE モードでは Wi-Fi を自動で始めない。BLE と同時に動かすと空きメモリが約 11KB しか残らず、
+  // 実機では AP があっても 26 秒の間につながらなかった(BLE から接続コマンドを送れば従来どおりつなぐ)
+  wifiManager.begin(!temporaryBle);
   awsIotClient.begin();
 
   stateManager.changeState(STATE_ADVERTISE);
@@ -198,6 +214,9 @@ void setup()
   // mbedTLSのTLSハンドシェイク(RSA)はスタック消費が大きく、8KBだと不足して
   // スタックオーバーフロー→隣接メモリ破損(間欠的なPKパースエラー等)を起こすことがあるため増量
   xTaskCreatePinnedToCore(awsIotTaskFunc, "AwsIotTask", 16384, NULL, 1, NULL, 1);
+#ifdef GUARD_TEST
+  xTaskCreatePinnedToCore(guardTestTask, "GuardTest", 4096, NULL, 2, NULL, 0);
+#endif
 }
 
 /**
